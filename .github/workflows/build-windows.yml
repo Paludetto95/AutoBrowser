@@ -1,0 +1,33 @@
+name: Build AutoBrowser for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Gerar AutoBrowser.exe
+        run: pyinstaller --noconfirm --clean AutoBrowser.spec
+
+      - name: Publicar o executável
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoBrowser-Windows
+          path: dist/AutoBrowser.exe
+          if-no-files-found: error
