@@ -29,6 +29,49 @@ teste2@exemplo.com
 teste3@exemplo.com
 """
 
+# Script injetado na página: destaca o elemento sob o mouse e devolve um seletor
+# CSS do que o usuário clicar. Usado para "mostrar" o campo e o botão ao app.
+PICK_JS = r"""
+() => new Promise(resolve => {
+  const ALVO = 'input,textarea,select,button,a,[role=button]';
+  const util = el => (el.closest && el.closest(ALVO)) || el;
+  const uniq = s => { try { return document.querySelectorAll(s).length === 1; } catch (e) { return false; } };
+  const cssPath = el => {
+    if (el.id && uniq('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
+    const nm = el.getAttribute && el.getAttribute('name');
+    if (nm) { const s = el.tagName.toLowerCase() + '[name="' + nm.replace(/"/g, '\\"') + '"]'; if (uniq(s)) return s; }
+    const parts = [];
+    let node = el;
+    while (node && node.nodeType === 1 && node.tagName.toLowerCase() !== 'html') {
+      if (node.id && uniq('#' + CSS.escape(node.id))) { parts.unshift('#' + CSS.escape(node.id)); break; }
+      let part = node.tagName.toLowerCase();
+      const par = node.parentNode;
+      if (par) {
+        const sib = Array.from(par.children).filter(c => c.tagName === node.tagName);
+        if (sib.length > 1) part += ':nth-of-type(' + (sib.indexOf(node) + 1) + ')';
+      }
+      parts.unshift(part);
+      node = node.parentNode;
+    }
+    return parts.join(' > ');
+  };
+  let last = null;
+  const clear = () => { if (last) { last.style.outline = last._oo || ''; last = null; } };
+  const over = e => { const el = util(e.target); if (el === last) return; clear(); last = el; el._oo = el.style.outline; el.style.outline = '3px solid #2463EB'; };
+  const prev = document.body.style.cursor;
+  const cleanup = () => {
+    document.removeEventListener('mouseover', over, true);
+    document.removeEventListener('click', onClick, true);
+    clear();
+    document.body.style.cursor = prev;
+  };
+  const onClick = e => { e.preventDefault(); e.stopPropagation(); const el = util(e.target); const sel = cssPath(el); cleanup(); resolve(sel); };
+  document.body.style.cursor = 'crosshair';
+  document.addEventListener('mouseover', over, true);
+  document.addEventListener('click', onClick, true);
+})
+"""
+
 class AutoBrowserFacil(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -37,6 +80,7 @@ class AutoBrowserFacil(ctk.CTk):
         self.minsize(920, 680)
         self.browser = self.context = self.page = self.playwright = None
         self._stop = False
+        self.field_selector = self.button_selector = ""
         # Um único loop assíncrono persistente: os objetos do Playwright
         # ficam presos ao loop em que foram criados.
         self.loop = asyncio.new_event_loop()
@@ -115,16 +159,25 @@ class AutoBrowserFacil(ctk.CTk):
         self.open_btn.pack(side="right")
 
         c2 = self.card(main, 2, "O que deseja fazer?",
-                       "Diga o nome do campo do site e, se precisar, o botão. Depois cole a lista de valores — "
-                       "um por linha. O AutoBrowser testa cada valor no campo, um atrás do outro.")
+                       "Clique nos botões abaixo e depois clique, na janela do navegador, no campo e no botão de "
+                       "entrar do site. Em seguida cole a lista de valores — um por linha. O AutoBrowser testa cada "
+                       "valor no campo, um atrás do outro.")
         c2.grid(row=2, column=0, sticky="ew", padx=30, pady=7)
         top2 = ctk.CTkFrame(c2, fg_color="transparent")
         top2.pack(fill="x", padx=16, pady=(0, 6))
-        top2.grid_columnconfigure((0, 1), weight=1)
-        self.field = ctk.CTkEntry(top2, height=38, placeholder_text="Nome do campo (ex.: E-mail, CPF, Resposta)")
-        self.field.grid(row=0, column=0, sticky="ew", padx=(0, 10))
-        self.button = ctk.CTkEntry(top2, height=38, placeholder_text="Botão após cada valor (ex.: Enviar) — opcional")
-        self.button.grid(row=0, column=1, sticky="ew")
+        self.pick_field_btn = ctk.CTkButton(top2, text="① Escolher campo no site", width=210, height=38,
+                                            command=self.pick_field, state="disabled")
+        self.pick_field_btn.grid(row=0, column=0, padx=(0, 8), pady=3)
+        self.field_status = ctk.CTkLabel(top2, text="nenhum campo escolhido", text_color="#98A2B3",
+                                         font=("Segoe UI", 11))
+        self.field_status.grid(row=0, column=1, sticky="w")
+        self.pick_button_btn = ctk.CTkButton(top2, text="② Escolher botão de entrar", width=210, height=38,
+                                            fg_color="#E7ECF3", hover_color="#D6DEE9", text_color="#344054",
+                                            command=self.pick_button, state="disabled")
+        self.pick_button_btn.grid(row=1, column=0, padx=(0, 8), pady=3)
+        self.button_status = ctk.CTkLabel(top2, text="opcional — nenhum botão escolhido", text_color="#98A2B3",
+                                          font=("Segoe UI", 11))
+        self.button_status.grid(row=1, column=1, sticky="w")
         ctk.CTkLabel(c2, text="Valores para testar — um por linha:", text_color="#66758A",
                      font=("Segoe UI", 10)).pack(anchor="w", padx=16)
         self.inputs = ctk.CTkTextbox(c2, height=160, fg_color="#F9FAFB", border_width=1,
@@ -212,8 +265,10 @@ class AutoBrowserFacil(ctk.CTk):
             self.context = await self.browser.new_context()
             self.page = await self.context.new_page()
             await self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            self.write("Site aberto no navegador. Configure o teste abaixo.")
+            self.write("Site aberto no navegador. Agora clique em “① Escolher campo no site”.")
             self.ui(lambda: self.run_btn.configure(state="normal"))
+            self.ui(lambda: self.pick_field_btn.configure(state="normal"))
+            self.ui(lambda: self.pick_button_btn.configure(state="normal"))
         except Exception as e:
             self.write("Não foi possível abrir: " + str(e))
         finally:
@@ -223,11 +278,9 @@ class AutoBrowserFacil(ctk.CTk):
         if not self.page:
             messagebox.showinfo("Atenção", "Abra um site primeiro.")
             return
-        field = self.field.get().strip()
-        button = self.button.get().strip()
         values = [v.strip() for v in self.inputs.get("1.0", "end").splitlines() if v.strip()]
-        if not field:
-            messagebox.showwarning("Falta o campo", "Informe o nome do campo do site (ex.: E-mail, Resposta).")
+        if not self.field_selector:
+            messagebox.showwarning("Falta o campo", "Clique em “① Escolher campo no site” e depois no campo, dentro do navegador.")
             return
         if not values:
             messagebox.showwarning("Falta a lista", "Cole ao menos um valor na lista (um por linha).")
@@ -242,36 +295,52 @@ class AutoBrowserFacil(ctk.CTk):
         self._stop = False
         self.run_btn.configure(state="disabled", text="Executando…")
         self.stop_btn.configure(state="normal")
-        self.run_async(self._test(field, button, values, rounds))
+        self.run_async(self._test(self.field_selector, self.button_selector, values, rounds))
 
     def stop_run(self):
         self._stop = True
         self.write("Parando após o valor atual…")
 
-    async def _find_field(self, name):
-        page = self.page
-        for loc in (page.get_by_label(name, exact=False),
-                    page.get_by_placeholder(name, exact=False),
-                    page.get_by_role("textbox", name=name, exact=False),
-                    page.get_by_role("combobox", name=name, exact=False)):
-            if await loc.count() > 0:
-                return loc.first
-        raise Exception(f'Campo “{name}” não localizado. Verifique o rótulo/placeholder.')
+    def pick_field(self):
+        self._pick("field")
 
-    async def _find_clickable(self, text):
-        page = self.page
-        for loc in (page.get_by_role("button", name=text, exact=False),
-                    page.get_by_role("link", name=text, exact=False),
-                    page.get_by_text(text, exact=False)):
-            if await loc.count() > 0:
-                return loc.first
-        raise Exception(f'Botão/link “{text}” não localizado.')
+    def pick_button(self):
+        self._pick("button")
 
-    async def _test_value(self, field, button, value):
-        """Preenche um valor no campo e, se houver, aciona o botão."""
-        await (await self._find_field(field)).fill(value)
-        if button:
-            await (await self._find_clickable(button)).click()
+    def _pick(self, which):
+        if not self.page:
+            messagebox.showinfo("Atenção", "Abra um site primeiro.")
+            return
+        alvo = "campo" if which == "field" else "botão de entrar"
+        self.write(f"➤ Vá até a janela do navegador e clique no {alvo} do site.")
+        self.run_async(self._do_pick(which))
+
+    async def _do_pick(self, which):
+        try:
+            await self.page.bring_to_front()
+            selector = await asyncio.wait_for(self.page.evaluate(PICK_JS), timeout=120)
+        except asyncio.TimeoutError:
+            self.write("Tempo esgotado — nada foi selecionado. Tente de novo.")
+            return
+        except Exception:
+            self.write("Seleção cancelada (a página mudou). Clique no botão e tente de novo.")
+            return
+        if not selector:
+            return
+        if which == "field":
+            self.field_selector = selector
+            self.ui(lambda: self.field_status.configure(text="✓ campo escolhido", text_color="#067647"))
+            self.write("Campo escolhido. Agora, se precisar enviar cada valor, clique em “② Escolher botão de entrar”.")
+        else:
+            self.button_selector = selector
+            self.ui(lambda: self.button_status.configure(text="✓ botão escolhido", text_color="#067647"))
+            self.write("Botão escolhido.")
+
+    async def _test_value(self, field_sel, button_sel, value):
+        """Preenche um valor no campo escolhido e, se houver, aciona o botão escolhido."""
+        await self.page.locator(field_sel).first.fill(value)
+        if button_sel:
+            await self.page.locator(button_sel).first.click()
             await self.page.wait_for_load_state("domcontentloaded", timeout=15000)
 
     async def _test(self, field, button, values, rounds):
