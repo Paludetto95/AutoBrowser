@@ -24,64 +24,10 @@ def edge_path():
             return path
     return None
 
-EXEMPLO = """# Escreva os passos, um por linha. Apague estes.
-# Dica: use {n} para variar o valor a cada rodada (vira 1, 2, 3...).
-# Para repetir, preencha o campo "Repetir ... vezes" ao lado do botão.
-#
-# ir para https://seusite.com.br/formulario
-# preencher Resposta = Teste {n}
-# clicar Enviar
-# esperar Confirmado
+EXEMPLO = """teste1@exemplo.com
+teste2@exemplo.com
+teste3@exemplo.com
 """
-
-import unicodedata
-
-def _norm(t):
-    return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
-
-def parse_script(text):
-    """Converte o texto da caixa em uma lista de (comando, a, b)."""
-    steps = []
-    for i, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        word, _, rest = line.partition(" ")
-        w, rest = _norm(word), rest.strip()
-        def pair():
-            if "=" not in rest:
-                raise ValueError(f"Linha {i}: use o formato “{word} CAMPO = VALOR”.")
-            k, _, v = rest.partition("=")
-            return k.strip(), v.strip()
-        if w in ("preencher", "digitar", "escrever"):
-            k, v = pair(); steps.append(("preencher", k, v))
-        elif w in ("selecionar", "escolher"):
-            k, v = pair(); steps.append(("selecionar", k, v))
-        elif w in ("clicar", "clique", "click"):
-            steps.append(("clicar", rest, ""))
-        elif w in ("marcar",):
-            steps.append(("marcar", rest, ""))
-        elif w in ("tecla", "pressionar", "apertar"):
-            steps.append(("tecla", rest or "Enter", ""))
-        elif w in ("aguardar", "pausar"):
-            try:
-                secs = float(rest.split()[0].replace(",", "."))
-            except (ValueError, IndexError):
-                raise ValueError(f"Linha {i}: informe os segundos, ex.: aguardar 2")
-            steps.append(("aguardar", str(min(secs, 60)), ""))
-        elif w in ("esperar", "verificar", "conferir"):
-            steps.append(("esperar", rest, ""))
-        elif w in ("ir", "abrir"):
-            url = rest[5:].strip() if _norm(rest).startswith("para ") else rest
-            if not url.startswith(("http://", "https://")):
-                raise ValueError(f"Linha {i}: o endereço deve começar com http:// ou https://")
-            steps.append(("ir", url, ""))
-        else:
-            raise ValueError(f"Linha {i}: comando “{word}” não reconhecido.\n\n"
-                             "Use: preencher, clicar, selecionar, marcar, tecla, aguardar, esperar ou ir para.")
-        if steps[-1][1] == "" and steps[-1][0] not in ("tecla",):
-            raise ValueError(f"Linha {i}: falta o texto depois de “{word}”.")
-    return steps
 
 class AutoBrowserFacil(ctk.CTk):
     def __init__(self):
@@ -169,14 +115,22 @@ class AutoBrowserFacil(ctk.CTk):
         self.open_btn.pack(side="right")
 
         c2 = self.card(main, 2, "O que deseja fazer?",
-                       "Escreva os passos, um por linha. Comandos: preencher CAMPO = VALOR · clicar TEXTO · "
-                       "selecionar CAMPO = OPÇÃO · marcar TEXTO · tecla Enter · aguardar 2 · esperar TEXTO · ir para URL. "
-                       "Linhas que começam com # são ignoradas.")
+                       "Diga o nome do campo do site e, se precisar, o botão. Depois cole a lista de valores — "
+                       "um por linha. O AutoBrowser testa cada valor no campo, um atrás do outro.")
         c2.grid(row=2, column=0, sticky="ew", padx=30, pady=7)
-        self.script = ctk.CTkTextbox(c2, height=150, fg_color="#F9FAFB", border_width=1,
-                                     border_color="#D0D5DD", font=("Consolas", 12), wrap="word")
-        self.script.pack(fill="x", padx=16, pady=(0, 15))
-        self.script.insert("1.0", EXEMPLO)
+        top2 = ctk.CTkFrame(c2, fg_color="transparent")
+        top2.pack(fill="x", padx=16, pady=(0, 6))
+        top2.grid_columnconfigure((0, 1), weight=1)
+        self.field = ctk.CTkEntry(top2, height=38, placeholder_text="Nome do campo (ex.: E-mail, CPF, Resposta)")
+        self.field.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.button = ctk.CTkEntry(top2, height=38, placeholder_text="Botão após cada valor (ex.: Enviar) — opcional")
+        self.button.grid(row=0, column=1, sticky="ew")
+        ctk.CTkLabel(c2, text="Valores para testar — um por linha:", text_color="#66758A",
+                     font=("Segoe UI", 10)).pack(anchor="w", padx=16)
+        self.inputs = ctk.CTkTextbox(c2, height=160, fg_color="#F9FAFB", border_width=1,
+                                     border_color="#D0D5DD", font=("Consolas", 12), wrap="none")
+        self.inputs.pack(fill="x", padx=16, pady=(2, 15))
+        self.inputs.insert("1.0", EXEMPLO)
         c3 = self.card(main, 3, "Execute e acompanhe", "O AutoBrowser executa um caso de teste e informa se o resultado esperado apareceu.")
         c3.grid(row=3, column=0, sticky="ew", padx=30, pady=7)
         row3 = ctk.CTkFrame(c3, fg_color="transparent")
@@ -269,17 +223,18 @@ class AutoBrowserFacil(ctk.CTk):
         if not self.page:
             messagebox.showinfo("Atenção", "Abra um site primeiro.")
             return
-        try:
-            steps = parse_script(self.script.get("1.0", "end"))
-        except ValueError as e:
-            messagebox.showwarning("Comando não reconhecido", str(e))
+        field = self.field.get().strip()
+        button = self.button.get().strip()
+        values = [v.strip() for v in self.inputs.get("1.0", "end").splitlines() if v.strip()]
+        if not field:
+            messagebox.showwarning("Falta o campo", "Informe o nome do campo do site (ex.: E-mail, Resposta).")
             return
-        if not steps:
-            messagebox.showwarning("Nada para fazer", "Escreva ao menos um passo (linhas com # são ignoradas).")
+        if not values:
+            messagebox.showwarning("Falta a lista", "Cole ao menos um valor na lista (um por linha).")
             return
         try:
-            total = int(self.repeat.get().strip() or "1")
-            if total < 1:
+            rounds = int(self.repeat.get().strip() or "1")
+            if rounds < 1:
                 raise ValueError
         except ValueError:
             messagebox.showwarning("Repetições inválidas", "Informe um número inteiro de repetições (ex.: 1, 10, 100).")
@@ -287,11 +242,11 @@ class AutoBrowserFacil(ctk.CTk):
         self._stop = False
         self.run_btn.configure(state="disabled", text="Executando…")
         self.stop_btn.configure(state="normal")
-        self.run_async(self._test(steps, total))
+        self.run_async(self._test(field, button, values, rounds))
 
     def stop_run(self):
         self._stop = True
-        self.write("Parando após o passo atual…")
+        self.write("Parando após o valor atual…")
 
     async def _find_field(self, name):
         page = self.page
@@ -312,61 +267,42 @@ class AutoBrowserFacil(ctk.CTk):
                 return loc.first
         raise Exception(f'Botão/link “{text}” não localizado.')
 
-    async def _run_once(self, steps, rep):
-        """Executa a lista de passos uma vez. {n} nos valores vira o número da repetição."""
-        for n, (cmd, a, b) in enumerate(steps, 1):
-            a = a.replace("{n}", str(rep))
-            b = b.replace("{n}", str(rep))
-            if cmd == "preencher":
-                await (await self._find_field(a)).fill(b)
-                self.write(f'   {n}. ✓ “{a}” preenchido.')
-            elif cmd == "clicar":
-                await (await self._find_clickable(a)).click()
-                self.write(f'   {n}. ✓ Clicou em “{a}”.')
-            elif cmd == "selecionar":
-                await (await self._find_field(a)).select_option(label=b)
-                self.write(f'   {n}. ✓ “{b}” selecionado em “{a}”.')
-            elif cmd == "marcar":
-                loc = self.page.get_by_label(a, exact=False)
-                if await loc.count() == 0:
-                    raise Exception(f'Caixa “{a}” não localizada.')
-                await loc.first.check()
-                self.write(f'   {n}. ✓ “{a}” marcado.')
-            elif cmd == "tecla":
-                await self.page.keyboard.press(a)
-                self.write(f'   {n}. ✓ Tecla {a} pressionada.')
-            elif cmd == "aguardar":
-                await asyncio.sleep(float(a))
-                self.write(f'   {n}. ✓ Aguardou {a}s.')
-            elif cmd == "esperar":
-                await self.page.get_by_text(a, exact=False).first.wait_for(state="visible", timeout=15000)
-                self.write(f'   {n}. ✓ “{a}” apareceu na página.')
-            elif cmd == "ir":
-                await self.page.goto(a, wait_until="domcontentloaded", timeout=60000)
-                self.write(f'   {n}. ✓ Abriu {a}.')
+    async def _test_value(self, field, button, value):
+        """Preenche um valor no campo e, se houver, aciona o botão."""
+        await (await self._find_field(field)).fill(value)
+        if button:
+            await (await self._find_clickable(button)).click()
+            await self.page.wait_for_load_state("domcontentloaded", timeout=15000)
 
-    async def _test(self, steps, total):
-        ok = fail = 0
+    async def _test(self, field, button, values, rounds):
+        start_url = self.page.url
+        total = len(values) * rounds
+        ok = fail = done = 0
+        self.write(f"— Testando {len(values)} valor(es)" + (f", {rounds}x" if rounds > 1 else "") + f" = {total} testes —")
         try:
-            for rep in range(1, total + 1):
-                if self._stop:
-                    self.write("■ Interrompido pelo usuário.")
-                    break
-                self.write(f"— Rodada {rep}/{total} —")
-                try:
-                    await self._run_once(steps, rep)
-                    ok += 1
-                except Exception as e:
-                    fail += 1
-                    self.write("   ✕ Falhou: " + str(e).splitlines()[0])
-                    if rep == 1 and total > 1:
-                        self.write("A primeira rodada já falhou — parei para você conferir os passos antes de repetir.")
-                        break
-            if total == 1:
-                self.write("✓ TESTE APROVADO." if ok else "✕ Teste não concluído.")
-            else:
-                self.write(f"— Fim: {ok} concluída(s), {fail} com falha, de {total}. —")
+            for r in range(rounds):
+                for value in values:
+                    if self._stop:
+                        self.write("■ Interrompido pelo usuário.")
+                        raise StopIteration
+                    done += 1
+                    try:
+                        await self._test_value(field, button, value)
+                        ok += 1
+                        self.write(f'{done}/{total} ✓ “{value}”')
+                    except Exception as e:
+                        fail += 1
+                        self.write(f'{done}/{total} ✕ “{value}” — ' + str(e).splitlines()[0])
+                        if done == 1:
+                            self.write("O primeiro valor já falhou — parei para você conferir o nome do campo/botão.")
+                            raise StopIteration
+                    # Se clicou num botão, a página pode ter mudado; volta ao formulário para o próximo valor.
+                    if button and (done < total) and self.page.url != start_url:
+                        await self.page.goto(start_url, wait_until="domcontentloaded", timeout=60000)
+        except StopIteration:
+            pass
         finally:
+            self.write(f"— Fim: {ok} ok, {fail} com falha, de {total}. —")
             self.ui(lambda: self.run_btn.configure(state="normal", text="▶  Executar automação"))
             self.ui(lambda: self.stop_btn.configure(state="disabled"))
 
