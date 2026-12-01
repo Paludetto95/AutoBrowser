@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -31,3 +34,11 @@ jobs:
           name: AutoBrowser-Windows
           path: dist/AutoBrowser.exe
           if-no-files-found: error
+
+      - name: Publicar na Release "latest" (link permanente)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/AutoBrowser.exe --title "AutoBrowser (última versão)" --notes "Gerado automaticamente a partir do commit ${GITHUB_SHA}." --target "${GITHUB_SHA}"
