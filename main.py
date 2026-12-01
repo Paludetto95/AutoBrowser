@@ -24,11 +24,66 @@ def edge_path():
             return path
     return None
 
+EXEMPLO = """# Exemplo — apague e escreva os seus passos:
+# preencher E-mail = teste@exemplo.com
+# clicar Continuar
+# esperar Bem-vindo
+"""
+
+import unicodedata
+
+def _norm(t):
+    return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
+
+def parse_script(text):
+    """Converte o texto da caixa em uma lista de (comando, a, b)."""
+    steps = []
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        word, _, rest = line.partition(" ")
+        w, rest = _norm(word), rest.strip()
+        def pair():
+            if "=" not in rest:
+                raise ValueError(f"Linha {i}: use o formato “{word} CAMPO = VALOR”.")
+            k, _, v = rest.partition("=")
+            return k.strip(), v.strip()
+        if w in ("preencher", "digitar", "escrever"):
+            k, v = pair(); steps.append(("preencher", k, v))
+        elif w in ("selecionar", "escolher"):
+            k, v = pair(); steps.append(("selecionar", k, v))
+        elif w in ("clicar", "clique", "click"):
+            steps.append(("clicar", rest, ""))
+        elif w in ("marcar",):
+            steps.append(("marcar", rest, ""))
+        elif w in ("tecla", "pressionar", "apertar"):
+            steps.append(("tecla", rest or "Enter", ""))
+        elif w in ("aguardar", "pausar"):
+            try:
+                secs = float(rest.split()[0].replace(",", "."))
+            except (ValueError, IndexError):
+                raise ValueError(f"Linha {i}: informe os segundos, ex.: aguardar 2")
+            steps.append(("aguardar", str(min(secs, 60)), ""))
+        elif w in ("esperar", "verificar", "conferir"):
+            steps.append(("esperar", rest, ""))
+        elif w in ("ir", "abrir"):
+            url = rest[5:].strip() if _norm(rest).startswith("para ") else rest
+            if not url.startswith(("http://", "https://")):
+                raise ValueError(f"Linha {i}: o endereço deve começar com http:// ou https://")
+            steps.append(("ir", url, ""))
+        else:
+            raise ValueError(f"Linha {i}: comando “{word}” não reconhecido.\n\n"
+                             "Use: preencher, clicar, selecionar, marcar, tecla, aguardar, esperar ou ir para.")
+        if steps[-1][1] == "" and steps[-1][0] not in ("tecla",):
+            raise ValueError(f"Linha {i}: falta o texto depois de “{word}”.")
+    return steps
+
 class AutoBrowserFacil(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("AutoBrowser")
-        self.geometry("1080x790")
+        self.geometry("1080x860")
         self.minsize(920, 680)
         self.browser = self.context = self.page = self.playwright = None
         # Um único loop assíncrono persistente: os objetos do Playwright
@@ -108,16 +163,15 @@ class AutoBrowserFacil(ctk.CTk):
                                       command=self.open_site)
         self.open_btn.pack(side="right")
 
-        c2 = self.card(main, 2, "O que deseja fazer?", "Informe o nome visível do campo, o conteúdo e o botão. Ex.: E-mail, teste@exemplo.com, Continuar.")
+        c2 = self.card(main, 2, "O que deseja fazer?",
+                       "Escreva os passos, um por linha. Comandos: preencher CAMPO = VALOR · clicar TEXTO · "
+                       "selecionar CAMPO = OPÇÃO · marcar TEXTO · tecla Enter · aguardar 2 · esperar TEXTO · ir para URL. "
+                       "Linhas que começam com # são ignoradas.")
         c2.grid(row=2, column=0, sticky="ew", padx=30, pady=7)
-        form = ctk.CTkFrame(c2, fg_color="transparent")
-        form.pack(fill="x", padx=16, pady=(0, 15))
-        form.grid_columnconfigure((0, 1), weight=1)
-        self.field = self.entry(form, "Nome do campo (ex.: E-mail, Nome, Usuário)", 0, 0)
-        self.value = self.entry(form, "Conteúdo de teste conhecido", 0, 1)
-        self.button = self.entry(form, "Texto do botão (ex.: Próximo, Enviar)", 1, 0)
-        self.expected = self.entry(form, "Texto esperado após a ação (opcional)", 1, 1)
-
+        self.script = ctk.CTkTextbox(c2, height=150, fg_color="#F9FAFB", border_width=1,
+                                     border_color="#D0D5DD", font=("Consolas", 12), wrap="word")
+        self.script.pack(fill="x", padx=16, pady=(0, 15))
+        self.script.insert("1.0", EXEMPLO)
         c3 = self.card(main, 3, "Execute e acompanhe", "O AutoBrowser executa um caso de teste e informa se o resultado esperado apareceu.")
         c3.grid(row=3, column=0, sticky="ew", padx=30, pady=7)
         row3 = ctk.CTkFrame(c3, fg_color="transparent")
@@ -201,39 +255,70 @@ class AutoBrowserFacil(ctk.CTk):
         if not self.page:
             messagebox.showinfo("Atenção", "Abra um site primeiro.")
             return
-        field, value, button, expected = (self.field.get().strip(), self.value.get(),
-                                           self.button.get().strip(), self.expected.get().strip())
-        if not field or not value or not button:
-            messagebox.showwarning("Faltam dados", "Preencha campo, conteúdo e botão.")
+        try:
+            steps = parse_script(self.script.get("1.0", "end"))
+        except ValueError as e:
+            messagebox.showwarning("Comando não reconhecido", str(e))
+            return
+        if not steps:
+            messagebox.showwarning("Nada para fazer", "Escreva ao menos um passo (linhas com # são ignoradas).")
             return
         self.run_btn.configure(state="disabled", text="Executando…")
-        self.run_async(self._test(field, value, button, expected))
+        self.run_async(self._test(steps))
 
-    async def _test(self, field, value, button, expected):
+    async def _find_field(self, name):
+        page = self.page
+        for loc in (page.get_by_label(name, exact=False),
+                    page.get_by_placeholder(name, exact=False),
+                    page.get_by_role("textbox", name=name, exact=False),
+                    page.get_by_role("combobox", name=name, exact=False)):
+            if await loc.count() > 0:
+                return loc.first
+        raise Exception(f'Campo “{name}” não localizado. Verifique o rótulo/placeholder.')
+
+    async def _find_clickable(self, text):
+        page = self.page
+        for loc in (page.get_by_role("button", name=text, exact=False),
+                    page.get_by_role("link", name=text, exact=False),
+                    page.get_by_text(text, exact=False)):
+            if await loc.count() > 0:
+                return loc.first
+        raise Exception(f'Botão/link “{text}” não localizado.')
+
+    async def _test(self, steps):
+        self.write("— Iniciando —")
         try:
-            loc = self.page.get_by_label(field, exact=False)
-            if await loc.count() == 0:
-                loc = self.page.get_by_placeholder(field, exact=False)
-            if await loc.count() == 0:
-                loc = self.page.get_by_role("textbox", name=field, exact=False)
-            if await loc.count() == 0:
-                raise Exception(f'Campo “{field}” não localizado. Verifique o rótulo/placeholder.')
-            await loc.first.fill(value)
-            self.write(f'✓ Campo “{field}” preenchido.')
-            btn = self.page.get_by_role("button", name=button, exact=False)
-            if await btn.count() == 0:
-                btn = self.page.get_by_text(button, exact=False)
-            if await btn.count() == 0:
-                raise Exception(f'Botão “{button}” não localizado.')
-            await btn.first.click()
-            self.write(f'✓ Botão “{button}” acionado.')
-            if expected:
-                await self.page.get_by_text(expected, exact=False).first.wait_for(state="visible", timeout=15000)
-                self.write(f'✓ TESTE APROVADO: “{expected}” apareceu.')
-            else:
-                self.write("✓ Ação executada. Para validar automaticamente, informe o texto esperado.")
+            for n, (cmd, a, b) in enumerate(steps, 1):
+                if cmd == "preencher":
+                    await (await self._find_field(a)).fill(b)
+                    self.write(f'{n}. ✓ “{a}” preenchido.')
+                elif cmd == "clicar":
+                    await (await self._find_clickable(a)).click()
+                    self.write(f'{n}. ✓ Clicou em “{a}”.')
+                elif cmd == "selecionar":
+                    await (await self._find_field(a)).select_option(label=b)
+                    self.write(f'{n}. ✓ “{b}” selecionado em “{a}”.')
+                elif cmd == "marcar":
+                    loc = self.page.get_by_label(a, exact=False)
+                    if await loc.count() == 0:
+                        raise Exception(f'Caixa “{a}” não localizada.')
+                    await loc.first.check()
+                    self.write(f'{n}. ✓ “{a}” marcado.')
+                elif cmd == "tecla":
+                    await self.page.keyboard.press(a)
+                    self.write(f'{n}. ✓ Tecla {a} pressionada.')
+                elif cmd == "aguardar":
+                    await asyncio.sleep(float(a))
+                    self.write(f'{n}. ✓ Aguardou {a}s.')
+                elif cmd == "esperar":
+                    await self.page.get_by_text(a, exact=False).first.wait_for(state="visible", timeout=15000)
+                    self.write(f'{n}. ✓ “{a}” apareceu na página.')
+                elif cmd == "ir":
+                    await self.page.goto(a, wait_until="domcontentloaded", timeout=60000)
+                    self.write(f'{n}. ✓ Abriu {a}.')
+            self.write("✓ TESTE APROVADO: todos os passos foram concluídos.")
         except Exception as e:
-            self.write("✕ Teste não concluído: " + str(e))
+            self.write("✕ Teste não concluído: " + str(e).splitlines()[0])
         finally:
             self.ui(lambda: self.run_btn.configure(state="normal", text="▶  Executar automação"))
 
