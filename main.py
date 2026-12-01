@@ -24,10 +24,14 @@ def edge_path():
             return path
     return None
 
-EXEMPLO = """# Exemplo — apague e escreva os seus passos:
-# preencher E-mail = teste@exemplo.com
-# clicar Continuar
-# esperar Bem-vindo
+EXEMPLO = """# Escreva os passos, um por linha. Apague estes.
+# Dica: use {n} para variar o valor a cada rodada (vira 1, 2, 3...).
+# Para repetir, preencha o campo "Repetir ... vezes" ao lado do botão.
+#
+# ir para https://seusite.com.br/formulario
+# preencher Resposta = Teste {n}
+# clicar Enviar
+# esperar Confirmado
 """
 
 import unicodedata
@@ -86,6 +90,7 @@ class AutoBrowserFacil(ctk.CTk):
         self.geometry("1080x860")
         self.minsize(920, 680)
         self.browser = self.context = self.page = self.playwright = None
+        self._stop = False
         # Um único loop assíncrono persistente: os objetos do Playwright
         # ficam presos ao loop em que foram criados.
         self.loop = asyncio.new_event_loop()
@@ -179,9 +184,18 @@ class AutoBrowserFacil(ctk.CTk):
         self.run_btn = ctk.CTkButton(row3, text="▶  Executar automação", height=42, width=210,
                                      command=self.run_test, state="disabled")
         self.run_btn.pack(side="left")
+        ctk.CTkLabel(row3, text="Repetir").pack(side="left", padx=(12, 4))
+        self.repeat = ctk.CTkEntry(row3, width=60, height=42, justify="center")
+        self.repeat.insert(0, "1")
+        self.repeat.pack(side="left")
+        ctk.CTkLabel(row3, text="vez(es)").pack(side="left", padx=(4, 0))
+        self.stop_btn = ctk.CTkButton(row3, text="Parar", height=42, width=90,
+                                      fg_color="#F4C7C3", hover_color="#EBA8A2", text_color="#7A271A",
+                                      command=self.stop_run, state="disabled")
+        self.stop_btn.pack(side="left", padx=9)
         ctk.CTkButton(row3, text="Fechar navegador", height=42, width=150,
                       fg_color="#E7ECF3", hover_color="#D6DEE9", text_color="#344054",
-                      command=self.close_browser).pack(side="left", padx=9)
+                      command=self.close_browser).pack(side="left")
 
         logbox = ctk.CTkFrame(main, fg_color="white", corner_radius=13,
                               border_width=1, border_color="#E5EAF1")
@@ -263,8 +277,21 @@ class AutoBrowserFacil(ctk.CTk):
         if not steps:
             messagebox.showwarning("Nada para fazer", "Escreva ao menos um passo (linhas com # são ignoradas).")
             return
+        try:
+            total = int(self.repeat.get().strip() or "1")
+            if total < 1:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning("Repetições inválidas", "Informe um número inteiro de repetições (ex.: 1, 10, 100).")
+            return
+        self._stop = False
         self.run_btn.configure(state="disabled", text="Executando…")
-        self.run_async(self._test(steps))
+        self.stop_btn.configure(state="normal")
+        self.run_async(self._test(steps, total))
+
+    def stop_run(self):
+        self._stop = True
+        self.write("Parando após o passo atual…")
 
     async def _find_field(self, name):
         page = self.page
@@ -285,42 +312,63 @@ class AutoBrowserFacil(ctk.CTk):
                 return loc.first
         raise Exception(f'Botão/link “{text}” não localizado.')
 
-    async def _test(self, steps):
-        self.write("— Iniciando —")
+    async def _run_once(self, steps, rep):
+        """Executa a lista de passos uma vez. {n} nos valores vira o número da repetição."""
+        for n, (cmd, a, b) in enumerate(steps, 1):
+            a = a.replace("{n}", str(rep))
+            b = b.replace("{n}", str(rep))
+            if cmd == "preencher":
+                await (await self._find_field(a)).fill(b)
+                self.write(f'   {n}. ✓ “{a}” preenchido.')
+            elif cmd == "clicar":
+                await (await self._find_clickable(a)).click()
+                self.write(f'   {n}. ✓ Clicou em “{a}”.')
+            elif cmd == "selecionar":
+                await (await self._find_field(a)).select_option(label=b)
+                self.write(f'   {n}. ✓ “{b}” selecionado em “{a}”.')
+            elif cmd == "marcar":
+                loc = self.page.get_by_label(a, exact=False)
+                if await loc.count() == 0:
+                    raise Exception(f'Caixa “{a}” não localizada.')
+                await loc.first.check()
+                self.write(f'   {n}. ✓ “{a}” marcado.')
+            elif cmd == "tecla":
+                await self.page.keyboard.press(a)
+                self.write(f'   {n}. ✓ Tecla {a} pressionada.')
+            elif cmd == "aguardar":
+                await asyncio.sleep(float(a))
+                self.write(f'   {n}. ✓ Aguardou {a}s.')
+            elif cmd == "esperar":
+                await self.page.get_by_text(a, exact=False).first.wait_for(state="visible", timeout=15000)
+                self.write(f'   {n}. ✓ “{a}” apareceu na página.')
+            elif cmd == "ir":
+                await self.page.goto(a, wait_until="domcontentloaded", timeout=60000)
+                self.write(f'   {n}. ✓ Abriu {a}.')
+
+    async def _test(self, steps, total):
+        ok = fail = 0
         try:
-            for n, (cmd, a, b) in enumerate(steps, 1):
-                if cmd == "preencher":
-                    await (await self._find_field(a)).fill(b)
-                    self.write(f'{n}. ✓ “{a}” preenchido.')
-                elif cmd == "clicar":
-                    await (await self._find_clickable(a)).click()
-                    self.write(f'{n}. ✓ Clicou em “{a}”.')
-                elif cmd == "selecionar":
-                    await (await self._find_field(a)).select_option(label=b)
-                    self.write(f'{n}. ✓ “{b}” selecionado em “{a}”.')
-                elif cmd == "marcar":
-                    loc = self.page.get_by_label(a, exact=False)
-                    if await loc.count() == 0:
-                        raise Exception(f'Caixa “{a}” não localizada.')
-                    await loc.first.check()
-                    self.write(f'{n}. ✓ “{a}” marcado.')
-                elif cmd == "tecla":
-                    await self.page.keyboard.press(a)
-                    self.write(f'{n}. ✓ Tecla {a} pressionada.')
-                elif cmd == "aguardar":
-                    await asyncio.sleep(float(a))
-                    self.write(f'{n}. ✓ Aguardou {a}s.')
-                elif cmd == "esperar":
-                    await self.page.get_by_text(a, exact=False).first.wait_for(state="visible", timeout=15000)
-                    self.write(f'{n}. ✓ “{a}” apareceu na página.')
-                elif cmd == "ir":
-                    await self.page.goto(a, wait_until="domcontentloaded", timeout=60000)
-                    self.write(f'{n}. ✓ Abriu {a}.')
-            self.write("✓ TESTE APROVADO: todos os passos foram concluídos.")
-        except Exception as e:
-            self.write("✕ Teste não concluído: " + str(e).splitlines()[0])
+            for rep in range(1, total + 1):
+                if self._stop:
+                    self.write("■ Interrompido pelo usuário.")
+                    break
+                self.write(f"— Rodada {rep}/{total} —")
+                try:
+                    await self._run_once(steps, rep)
+                    ok += 1
+                except Exception as e:
+                    fail += 1
+                    self.write("   ✕ Falhou: " + str(e).splitlines()[0])
+                    if rep == 1 and total > 1:
+                        self.write("A primeira rodada já falhou — parei para você conferir os passos antes de repetir.")
+                        break
+            if total == 1:
+                self.write("✓ TESTE APROVADO." if ok else "✕ Teste não concluído.")
+            else:
+                self.write(f"— Fim: {ok} concluída(s), {fail} com falha, de {total}. —")
         finally:
             self.ui(lambda: self.run_btn.configure(state="normal", text="▶  Executar automação"))
+            self.ui(lambda: self.stop_btn.configure(state="disabled"))
 
     def close_browser(self):
         self.write("Fechando navegador…")
@@ -335,6 +383,7 @@ class AutoBrowserFacil(ctk.CTk):
         except Exception:
             pass
         self.browser = self.context = self.page = self.playwright = None
+        self._stop = False
         self.write("Navegador fechado.")
 
 if __name__ == "__main__":
